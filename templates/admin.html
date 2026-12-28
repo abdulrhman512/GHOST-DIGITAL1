@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#090909"><title>لوحة إدارة GHOST</title><link rel="stylesheet" href="{{ url_for('static', filename='admin.css') }}"></head>
+<body class="dashboard-page">
+  <header class="dash-header"><a class="admin-logo" href="/"><span class="admin-mark">G</span><span><b>GHOST</b><small>CONTROL CENTER</small></span></a><div class="dash-header-actions"><a href="/" target="_blank">معاينة الموقع ↗</a><form action="{{ url_for('admin_logout') }}" method="post"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><button type="submit" class="logout-button">تسجيل الخروج</button></form></div></header>
+  <main class="dashboard-wrap">
+    <div class="dash-welcome"><div><div class="login-kicker">DIGITAL COMMAND CENTER</div><h1>لوحة التحكم</h1><p>إدارة محتوى موقع GHOST وطلبات العملاء من مكان واحد.</p></div><span class="live-indicator">● النظام يعمل</span></div>
+    {% with messages = get_flashed_messages(with_categories=true) %}{% for category, message in messages %}<div class="admin-alert {{ category }}">{{ message }}</div>{% endfor %}{% endwith %}
+    <div class="stats-row"><div class="stat-card"><small>إجمالي الطلبات</small><b>{{ total }}</b><span>ALL INQUIRIES</span></div><div class="stat-card"><small>طلبات جديدة</small><b>{{ new_count }}</b><span>NEEDS REVIEW</span></div><div class="stat-card"><small>الخدمات المنشورة</small><b>{{ settings.services|length }}</b><span>ACTIVE SERVICES</span></div><div class="stat-card"><small>المشاريع المعروضة</small><b>{{ settings.projects|length }}</b><span>PORTFOLIO ITEMS</span></div></div>
+
+    <section class="admin-panel" id="content">
+      <div class="panel-heading"><div><span class="panel-kicker">01 / WEBSITE CONTENT</span><h2>محتوى الموقع</h2><p>أي تعديل تحفظه هنا يظهر مباشرة على الموقع.</p></div><span class="panel-stamp">EDITABLE</span></div>
+      <form method="post" action="{{ url_for('admin_save') }}" id="siteEditor">
+        <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+        <div class="editor-grid">
+          <label>اسم العلامة التجارية<input name="brand" value="{{ settings.brand }}" maxlength="40"></label>
+          <label>الوصف الإنجليزي<input name="english_tagline" value="{{ settings.english_tagline }}" maxlength="100"></label>
+          <label class="full-field">السطر التمهيدي<input name="hero_kicker" value="{{ settings.hero_kicker }}" maxlength="140"></label>
+          <label class="full-field">العنوان الرئيسي<input name="hero_title" value="{{ settings.hero_title }}" maxlength="120"></label>
+          <label class="full-field">وصف الواجهة الرئيسية<textarea name="hero_description" rows="3" maxlength="600">{{ settings.hero_description }}</textarea></label>
+          <label>نص الزر الرئيسي<input name="hero_button" value="{{ settings.hero_button }}" maxlength="70"></label>
+          <label>عنوان قسم من نحن<input name="about_title" value="{{ settings.about_title }}" maxlength="120"></label>
+          <label class="full-field">وصف من نحن<textarea name="about_description" rows="3" maxlength="900">{{ settings.about_description }}</textarea></label>
+          <label>البريد الإلكتروني<input name="email" type="email" value="{{ settings.email }}" maxlength="180"></label>
+          <label>رابط تيليجرام<input name="telegram" value="{{ settings.telegram }}" maxlength="240"></label>
+          <label class="full-field">تنبيه أعلى الموقع <small>اتركه فارغاً لإخفائه.</small><input name="notice" value="{{ settings.notice }}" maxlength="240" placeholder="مثال: نستقبل مشاريع جديدة هذا الأسبوع"></label>
+        </div>
+
+        <div class="repeat-section"><div class="repeat-heading"><div><span class="panel-kicker">02 / SERVICES</span><h3>الخدمات</h3></div><button type="button" class="add-row" data-add="serviceRows">+ إضافة خدمة</button></div>
+          <div id="serviceRows" class="repeat-list">
+            {% for service in settings.services %}<div class="repeat-row service-row"><div class="repeat-row-title">خدمة {{ loop.index }}</div><label>اسم الخدمة<input name="service_title[]" value="{{ service.title }}" maxlength="90"></label><label>وصف الخدمة<textarea name="service_description[]" rows="2" maxlength="280">{{ service.description }}</textarea></label><button type="button" class="remove-row" aria-label="حذف الخدمة">×</button></div>{% endfor %}
+          </div>
+        </div>
+
+        <div class="repeat-section"><div class="repeat-heading"><div><span class="panel-kicker">03 / PORTFOLIO</span><h3>الأعمال والمشاريع</h3></div><button type="button" class="add-row" data-add="projectRows">+ إضافة مشروع</button></div>
+          <div id="projectRows" class="repeat-list">
+            {% for project in settings.projects %}<div class="repeat-row project-row"><div class="repeat-row-title">مشروع {{ loop.index }}</div><label>اسم المشروع<input name="project_title[]" value="{{ project.title }}" maxlength="100"></label><label>التصنيف<input name="project_category[]" value="{{ project.category }}" maxlength="70"></label><label>وصف مختصر<textarea name="project_description[]" rows="2" maxlength="260">{{ project.description }}</textarea></label><label>رابط صورة المشروع (اختياري)<input name="project_image[]" value="{{ project.image }}" placeholder="https://..."></label><button type="button" class="remove-row" aria-label="حذف المشروع">×</button></div>{% endfor %}
+          </div>
+        </div>
+
+        <div class="repeat-section"><div class="repeat-heading"><div><span class="panel-kicker">04 / SOCIAL LINKS</span><h3>روابط التواصل الاجتماعي</h3></div><button type="button" class="add-row" data-add="socialRows">+ إضافة رابط</button></div>
+          <div id="socialRows" class="repeat-list social-list">
+            {% for social in settings.socials %}<div class="repeat-row social-row"><label>اسم المنصة<input name="social_name[]" value="{{ social.name }}" placeholder="Instagram"></label><label>الرابط<input name="social_url[]" value="{{ social.url }}" placeholder="https://..."></label><button type="button" class="remove-row" aria-label="حذف الرابط">×</button></div>{% endfor %}
+          </div>
+        </div>
+        <div class="save-bar"><span>تحقق من المعلومات قبل الحفظ.</span><button type="submit" class="save-button">حفظ كل التعديلات <span>↙</span></button></div>
+      </form>
+    </section>
+
+    <section class="admin-panel inquiries-panel" id="inquiries">
+      <div class="panel-heading"><div><span class="panel-kicker">05 / CLIENT INQUIRIES</span><h2>طلبات العملاء</h2><p>الطلبات تصل إلى هنا، وإلى بوت تيليجرام عند تفعيل الربط.</p></div><span class="panel-stamp">LATEST 60</span></div>
+      {% if inquiries %}
+        <div class="table-scroll"><table><thead><tr><th>رقم</th><th>العميل</th><th>التواصل</th><th>الخدمة</th><th>التفاصيل</th><th>الحالة</th><th>الإجراء</th></tr></thead><tbody>
+        {% for item in inquiries %}<tr><td>#{{ item.id }}</td><td>{{ item.name }}</td><td>{{ item.contact }}</td><td>{{ item.service }}</td><td class="details-cell">{{ item.details or '—' }}</td><td><span class="status-pill {{ item.status }}">{{ 'جديد' if item.status == 'new' else 'مكتمل' }}</span></td><td><form method="post" action="{{ url_for('update_inquiry_status', item_id=item.id) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="status" value="{{ 'done' if item.status == 'new' else 'new' }}"><button class="tiny-action" type="submit">{{ 'إغلاق' if item.status == 'new' else 'إعادة فتح' }}</button></form></td></tr>{% endfor %}
+        </tbody></table></div>
+      {% else %}<div class="empty-inquiries">لا توجد طلبات حتى الآن. ستظهر طلبات العملاء هنا بمجرد إرسال النموذج من الموقع.</div>{% endif %}
+    </section>
+
+    <section class="admin-panel bot-panel"><div class="panel-heading"><div><span class="panel-kicker">06 / TELEGRAM CONTROL</span><h2>أوامر بوت تيليجرام</h2><p>بعد إضافة بيانات البوت في إعدادات الاستضافة وتسجيل Webhook، استخدم هذه الأوامر من حساب المسؤول.</p></div><span class="panel-stamp">BOT</span></div>
+      <div class="bot-command-grid"><code>/requests</code><span>عرض الطلبات الجديدة</span><code>/done 3</code><span>إغلاق الطلب رقم 3</span><code>/title عنوان جديد</code><span>تغيير العنوان الرئيسي</span><code>/description وصف جديد</code><span>تغيير وصف الواجهة</span><code>/notice نص التنبيه</code><span>نشر تنبيه بالموقع</span><code>/notice_off</code><span>إخفاء التنبيه</span><code>/addservice العنوان | الوصف</code><span>إضافة خدمة</span><code>/delservice 2</code><span>حذف الخدمة الثانية</span><code>/addproject الاسم | التصنيف | الوصف</code><span>إضافة مشروع</span><code>/delproject 1</code><span>حذف المشروع الأول</span><code>/stats</code><span>إحصائيات الطلبات</span></div>
+    </section>
+    <footer class="dash-footer">GHOST CONTROL CENTER <span>SECURE · PRIVATE · EDITABLE</span></footer>
+  </main>
+  <script src="{{ url_for('static', filename='admin.js') }}"></script>
+</body>
+</html>
