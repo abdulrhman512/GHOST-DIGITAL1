@@ -21,6 +21,7 @@
     <nav class="main-nav" id="mainNav">
       <a href="#top">الرئيسية</a>
       <a href="#services">خدماتنا</a>
+      <a href="#process">كيف نعمل</a>
       <a href="#about">من نحن</a>
       <a href="#work">أعمالنا</a>
       <a href="#contact">تواصل معنا</a>
@@ -42,18 +43,16 @@
         </div>
         <div class="hero-meta"><span>BUILD</span><i></i><span>DEVELOP</span><i></i><span>INNOVATE</span></div>
       </div>
-      <div class="hero-art" aria-label="هوية GHOST الرقمية">
-        <div class="art-orbit orbit-one"></div><div class="art-orbit orbit-two"></div>
-        <div class="art-corner corner-a"></div><div class="art-corner corner-b"></div>
-        <div class="art-core">
-          <span class="core-mark"><i></i><b></b></span>
-          <span class="core-ghost">GHOST</span>
-          <span class="core-caption">DIGITAL INTELLIGENCE · TECHNOLOGY</span>
-          <span class="core-rule"></span>
-          <span class="core-arabic">نبتكر . نطوّر . نحمي</span>
+      <div class="hero-art" aria-label="مشهد تقني فاخر يعبر عن هوية GHOST">
+        <div class="hero-image-shell">
+          <img src="{{ url_for('static', filename='ghost-hero.webp') }}" alt="تصميم تقني مستقبلي بالأسود والذهبي يرمز للابتكار والاتصال الرقمي" fetchpriority="high">
+          <div class="hero-image-shade"></div>
+          <span class="hero-image-index">GHOST / DIGITAL STUDIO</span>
+          <div class="hero-image-caption"><small>DESIGN · DEVELOPMENT · TECHNOLOGY</small><strong>نصنع حضوراً يترك أثراً.</strong></div>
+          <span class="hero-image-corner corner-top"></span><span class="hero-image-corner corner-bottom"></span>
         </div>
-        <span class="art-index">GX / 001</span>
-        <span class="art-side-note">DIGITAL CRAFT · SINCE DAY ONE</span>
+        <div class="hero-float-tag hero-tag-top"><span class="tag-pulse"></span><span><b>رؤية متكاملة</b><small>من الفكرة إلى الإطلاق</small></span></div>
+        <div class="hero-float-tag hero-tag-bottom"><span class="tag-outline">✦</span><span><b>تفاصيل تصنع الفرق</b><small>تجربة رقمية بهوية خاصة</small></span></div>
       </div>
       <div class="hero-bottomline"><span>حلول رقمية مصممة حول احتياجك</span><span>01 — 05</span></div>
     </section>
@@ -84,11 +83,26 @@
             </div>
             <h3>{{ service.title }}</h3>
             <p>{{ service.description }}</p>
-            <a href="#contact" class="service-link">اطلب هذه الخدمة <span>←</span></a>
+            <a href="#contact" class="service-link" data-service="{{ service.title }}">اطلب هذه الخدمة <span>↙</span></a>
           </article>
         {% else %}
           <p class="empty-note">سيتم إضافة الخدمات قريباً.</p>
         {% endfor %}
+      </div>
+    </section>
+
+    <section class="process-section" id="process">
+      <div class="section-wrap">
+        <div class="section-heading process-heading">
+          <div><div class="section-kicker">THE GHOST METHOD <span></span></div><h2>من أول فكرة… <em>إلى تجربة متكاملة.</em></h2></div>
+          <p>كل مشروع يبدأ بفهم صحيح، ويمر بخطوات واضحة حتى يصل إلى نتيجة عملية تليق بطموحك.</p>
+        </div>
+        <div class="process-grid">
+          <article class="process-card"><span class="process-number">01</span><span class="process-symbol">⌕</span><h3>نستمع ونفهم</h3><p>نحدد احتياجك وأهدافك والجمهور الذي تريد الوصول إليه.</p><small>DISCOVER</small></article>
+          <article class="process-card"><span class="process-number">02</span><span class="process-symbol">◇</span><h3>نخطط ونصمم</h3><p>نرتب التجربة ونبني تصوراً بصرياً يناسب هوية مشروعك.</p><small>DESIGN</small></article>
+          <article class="process-card"><span class="process-number">03</span><span class="process-symbol">⌘</span><h3>نطور وننفذ</h3><p>نحوّل التصميم إلى حل رقمي واضح وسهل الاستخدام.</p><small>DEVELOP</small></article>
+          <article class="process-card"><span class="process-number">04</span><span class="process-symbol">↗</span><h3>نطلق ونتابع</h3><p>نراجع التفاصيل ونجهز مشروعك للانطلاق بثقة.</p><small>DELIVER</small></article>
+        </div>
       </div>
     </section>
 
@@ -123,7 +137,11 @@
           {% endfor %}
         </div>
       {% else %}
-        <div class="work-empty"><span class="empty-star">✳</span><div><b>مساحة لمشاريعكم القادمة</b><p>سيظهر هنا معرض أعمال GHOST عند إضافة المشاريع من لوحة التحكم.</p></div><span class="empty-code">PORTFOLIO / 000</span></div>
+        <div class="work-empty">
+          <div class="empty-visual"><span class="empty-orbit orbit-a"></span><span class="empty-orbit orbit-b"></span><span class="empty-visual-mark">G</span></div>
+          <div class="empty-copy"><small>PORTFOLIO / IN THE MAKING</small><b>كل مشروع عظيم يبدأ بفكرة.</b><p>نعمل على تجهيز معرض نماذج GHOST. قريباً ستشاهد هنا أعمالنا ومشاريعنا المنشورة.</p><a href="#contact" class="text-link">ابدأ مشروعك معنا <span>↙</span></a></div>
+          <span class="empty-code">01 — 06 / DIGITAL SOLUTIONS</span>
+        </div>
       {% endif %}
     </section>
 
@@ -157,6 +175,7 @@
     </div>
     <div class="section-wrap footer-bottom"><span>© {{ settings.brand }} — جميع الحقوق محفوظة</span><span>BUILD <i>•</i> DEVELOP <i>•</i> INNOVATE</span><a href="#top">العودة للأعلى ↑</a></div>
   </footer>
+  <a class="floating-contact" href="{{ settings.telegram }}" target="_blank" rel="noopener" aria-label="تواصل معنا عبر تيليجرام"><span class="floating-contact-icon">↗</span><span>تواصل معنا</span></a>
   <script src="{{ url_for('static', filename='site.js') }}"></script>
 </body>
 </html>
