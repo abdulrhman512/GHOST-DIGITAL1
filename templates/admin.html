@@ -56,8 +56,10 @@
       {% else %}<div class="empty-inquiries">لا توجد طلبات حتى الآن. ستظهر طلبات العملاء هنا بمجرد إرسال النموذج من الموقع.</div>{% endif %}
     </section>
 
-    <section class="admin-panel bot-panel"><div class="panel-heading"><div><span class="panel-kicker">06 / TELEGRAM CONTROL</span><h2>أوامر بوت تيليجرام</h2><p>بعد إضافة بيانات البوت في إعدادات الاستضافة وتسجيل Webhook، استخدم هذه الأوامر من حساب المسؤول.</p></div><span class="panel-stamp">BOT</span></div>
-      <div class="bot-command-grid"><code>/requests</code><span>عرض الطلبات الجديدة</span><code>/done 3</code><span>إغلاق الطلب رقم 3</span><code>/title عنوان جديد</code><span>تغيير العنوان الرئيسي</span><code>/description وصف جديد</code><span>تغيير وصف الواجهة</span><code>/notice نص التنبيه</code><span>نشر تنبيه بالموقع</span><code>/notice_off</code><span>إخفاء التنبيه</span><code>/addservice العنوان | الوصف</code><span>إضافة خدمة</span><code>/delservice 2</code><span>حذف الخدمة الثانية</span><code>/addproject الاسم | التصنيف | الوصف</code><span>إضافة مشروع</span><code>/delproject 1</code><span>حذف المشروع الأول</span><code>/stats</code><span>إحصائيات الطلبات</span></div>
+    <section class="admin-panel bot-panel" id="telegram"><div class="panel-heading"><div><span class="panel-kicker">06 / TELEGRAM CONTROL</span><h2>مركز التحكم عبر تيليجرام</h2><p>بعد إضافة متغيرات البوت السرية في الاستضافة، اضغط الزر لتفعيل الربط. بعدها افتح البوت وأرسل /id ثم أضف رقمك في TELEGRAM_ADMIN_IDS وأعد تشغيل التطبيق.</p></div><span class="panel-stamp">BOT</span></div>
+      <form method="post" action="{{ url_for('admin_telegram_setup') }}" class="telegram-setup-form"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><button type="submit" class="save-button">تفعيل / تحديث اتصال تيليجرام ↗</button></form>
+      <div class="bot-command-grid"><code>/start</code><span>فتح لوحة الأزرار</span><code>/menu</code><span>إظهار القائمة الرئيسية</span><code>/cancel</code><span>إلغاء العملية الحالية</span><code>/id</code><span>عرض رقم حساب تيليجرام</span><code>/stats</code><span>إحصائيات الطلبات</span></div>
+      <p class="admin-note">من داخل البوت يمكنك تعديل نصوص الموقع والخدمات، إضافة وحذف الأعمال، رفع واستبدال صور المشاريع وصورة الواجهة، ومتابعة طلبات العملاء. أرسل الصور كصور عادية لا كملفات، وبحجم لا يتجاوز 2 ميغابايت.</p>
     </section>
     <footer class="dash-footer">GHOST CONTROL CENTER <span>SECURE · PRIVATE · EDITABLE</span></footer>
   </main>

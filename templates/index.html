@@ -45,7 +45,7 @@
       </div>
       <div class="hero-art" aria-label="مشهد تقني فاخر يعبر عن هوية GHOST">
         <div class="hero-image-shell">
-          <img src="{{ url_for('static', filename='ghost-hero.webp') }}" alt="تصميم تقني مستقبلي بالأسود والذهبي يرمز للابتكار والاتصال الرقمي" fetchpriority="high">
+          <img src="{{ settings.hero_image or url_for('static', filename='ghost-hero.webp') }}" alt="تصميم تقني مستقبلي بالأسود والذهبي يرمز للابتكار والاتصال الرقمي" fetchpriority="high">
           <div class="hero-image-shade"></div>
           <span class="hero-image-index">GHOST / DIGITAL STUDIO</span>
           <div class="hero-image-caption"><small>DESIGN · DEVELOPMENT · TECHNOLOGY</small><strong>نصنع حضوراً يترك أثراً.</strong></div>
