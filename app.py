@@ -10,9 +10,10 @@ from contextlib import contextmanager
 from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
 from urllib.parse import urlparse
+import uuid
 
-from flask import Flask, render_template, request, redirect, url_for, session, flash, abort, jsonify
-from sqlalchemy import create_engine, Integer, String, Text, DateTime, select, desc, func
+from flask import Flask, render_template, request, redirect, url_for, session, flash, abort, jsonify, Response
+from sqlalchemy import create_engine, Integer, String, Text, DateTime, LargeBinary, select, desc, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -69,6 +70,23 @@ class Inquiry(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
 
 
+class MediaAsset(Base):
+    __tablename__ = "media_assets"
+    key: Mapped[str] = mapped_column(String(120), primary_key=True)
+    content_type: Mapped[str] = mapped_column(String(80), nullable=False)
+    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
+class BotState(Base):
+    __tablename__ = "telegram_bot_states"
+    user_id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    chat_id: Mapped[str] = mapped_column(String(40), nullable=False)
+    action: Mapped[str] = mapped_column(String(60), nullable=False)
+    payload: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
 DEFAULT_SETTINGS = {
     "brand": "GHOST",
     "english_tagline": "DIGITAL DEVELOPMENT & TECHNOLOGY",
@@ -81,6 +99,7 @@ DEFAULT_SETTINGS = {
     "email": "ghostteam7011@gmail.com",
     "telegram": "https://t.me/ki7011",
     "notice": "",
+    "hero_image": "",
     "services": [
         {"title": "المواقع الإلكترونية", "description": "تصميم وبرمجة مواقع احترافية سريعة ومتجاوبة تعكس هوية مشروعك وتعمل على مختلف الأجهزة.", "number": "01"},
         {"title": "التطبيقات", "description": "تطوير تطبيقات الويب والحلول التفاعلية لتسهيل الخدمات وتحسين تجربة المستخدم.", "number": "02"},
@@ -152,6 +171,64 @@ def save_settings(data, db=None):
             db.close()
 
 
+def save_media_asset(key, content_type, data):
+    with db_session() as db:
+        row = db.get(MediaAsset, key)
+        if row:
+            row.content_type = content_type
+            row.data = data
+            row.updated_at = datetime.now(timezone.utc)
+        else:
+            db.add(MediaAsset(key=key, content_type=content_type, data=data, updated_at=datetime.now(timezone.utc)))
+
+
+def delete_media_asset(key):
+    if not key:
+        return
+    with db_session() as db:
+        row = db.get(MediaAsset, key)
+        if row:
+            db.delete(row)
+
+
+def remove_local_media(url):
+    if isinstance(url, str) and url.startswith("/media/"):
+        delete_media_asset(url.rsplit("/", 1)[-1].split("?", 1)[0])
+
+
+def set_bot_state(user_id, chat_id, action, payload=None):
+    with db_session() as db:
+        row = db.get(BotState, str(user_id))
+        serialized = json.dumps(payload or {}, ensure_ascii=False)
+        if row:
+            row.chat_id = str(chat_id)
+            row.action = action
+            row.payload = serialized
+            row.updated_at = datetime.now(timezone.utc)
+        else:
+            db.add(BotState(user_id=str(user_id), chat_id=str(chat_id), action=action,
+                            payload=serialized, updated_at=datetime.now(timezone.utc)))
+
+
+def get_bot_state(user_id):
+    with SessionLocal() as db:
+        row = db.get(BotState, str(user_id))
+        if not row:
+            return None
+        try:
+            payload = json.loads(row.payload or "{}")
+        except (TypeError, json.JSONDecodeError):
+            payload = {}
+        return {"chat_id": row.chat_id, "action": row.action, "payload": payload}
+
+
+def clear_bot_state(user_id):
+    with db_session() as db:
+        row = db.get(BotState, str(user_id))
+        if row:
+            db.delete(row)
+
+
 def init_db():
     Base.metadata.create_all(engine)
     with db_session() as db:
@@ -200,34 +277,318 @@ def valid_http_url(value):
         return False
 
 
-def tg_api(method, payload):
+def telegram_api_result(method, payload):
     token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     if not token:
-        return False, "TELEGRAM_BOT_TOKEN is not configured"
+        return False, None, "TELEGRAM_BOT_TOKEN is not configured"
     url = f"https://api.telegram.org/bot{token}/{method}"
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     req = Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
     try:
-        with urlopen(req, timeout=12) as response:
+        with urlopen(req, timeout=18) as response:
             result = json.loads(response.read().decode("utf-8"))
-            return bool(result.get("ok")), result.get("description", "")
+        return bool(result.get("ok")), result.get("result"), result.get("description", "")
     except (HTTPError, URLError, TimeoutError, ValueError) as exc:
-        log.warning("Telegram API request failed: %s", exc)
-        return False, str(exc)
+        log.warning("Telegram API request failed (%s)", type(exc).__name__)
+        return False, None, "تعذر الاتصال بتيليجرام. تحقق من إعدادات البوت والاستضافة."
+
+
+def tg_api(method, payload):
+    ok, _data, error = telegram_api_result(method, payload)
+    return ok, error
+
+
+def command_text(chat_id, text, reply_markup=None):
+    payload = {"chat_id": chat_id, "text": text, "disable_web_page_preview": True}
+    if reply_markup:
+        payload["reply_markup"] = reply_markup
+    tg_api("sendMessage", payload)
 
 
 def notify_admins(text):
-    ids = [x.strip() for x in os.getenv("TELEGRAM_ADMIN_IDS", "").split(",") if x.strip()]
-    for chat_id in ids:
-        tg_api("sendMessage", {"chat_id": chat_id, "text": text, "disable_web_page_preview": True})
-
-
-def command_text(chat_id, text):
-    tg_api("sendMessage", {"chat_id": chat_id, "text": text, "disable_web_page_preview": True})
+    for chat_id in telegram_admin_ids():
+        command_text(chat_id, text)
 
 
 def telegram_admin_ids():
     return {x.strip() for x in os.getenv("TELEGRAM_ADMIN_IDS", "").split(",") if x.strip()}
+
+
+SETTING_FIELDS = {
+    "title": ("hero_title", "العنوان الرئيسي", 120),
+    "kicker": ("hero_kicker", "السطر التمهيدي", 140),
+    "description": ("hero_description", "وصف الواجهة الرئيسية", 600),
+    "button": ("hero_button", "نص الزر الرئيسي", 70),
+    "about_title": ("about_title", "عنوان من نحن", 120),
+    "about_description": ("about_description", "وصف من نحن", 900),
+    "notice": ("notice", "التنبيه أعلى الموقع", 240),
+    "email": ("email", "البريد الإلكتروني", 180),
+    "telegram": ("telegram", "رابط تيليجرام", 240),
+}
+
+
+def main_keyboard():
+    return {"inline_keyboard": [
+        [{"text": "✏️ تعديل محتوى الموقع", "callback_data": "content"}],
+        [{"text": "🧩 إدارة الخدمات", "callback_data": "services"}, {"text": "🖼 الأعمال والصور", "callback_data": "projects"}],
+        [{"text": "📩 طلبات العملاء", "callback_data": "requests"}, {"text": "📊 الإحصائيات", "callback_data": "stats"}],
+        [{"text": "🌐 بيانات الموقع", "callback_data": "site"}],
+    ]}
+
+
+def content_keyboard():
+    labels = [
+        ("العنوان الرئيسي", "content:title"), ("السطر التمهيدي", "content:kicker"),
+        ("وصف الواجهة", "content:description"), ("نص الزر", "content:button"),
+        ("عنوان من نحن", "content:about_title"), ("وصف من نحن", "content:about_description"),
+        ("التنبيه", "content:notice"), ("البريد", "content:email"),
+        ("رابط تيليجرام", "content:telegram"),
+    ]
+    rows = []
+    for i in range(0, len(labels), 2):
+        row = [{"text": labels[i][0], "callback_data": labels[i][1]}]
+        if i + 1 < len(labels):
+            row.append({"text": labels[i + 1][0], "callback_data": labels[i + 1][1]})
+        rows.append(row)
+    rows.append([{"text": "إخفاء التنبيه", "callback_data": "noticeoff"}])
+    rows.append([{"text": "↩️ القائمة الرئيسية", "callback_data": "home"}])
+    return {"inline_keyboard": rows}
+
+
+def send_main_menu(chat_id, greeting=False):
+    title = "مرحباً بك في مركز التحكم الخاص بموقع GHOST." if greeting else "لوحة تحكم GHOST — اختر القسم الذي تريد إدارته:"
+    command_text(chat_id, title, main_keyboard())
+
+
+def show_services(chat_id):
+    settings = get_settings()
+    rows = []
+    for i, service in enumerate(settings.get("services", [])[:18]):
+        name = (service.get("title") or f"خدمة {i+1}")[:24]
+        rows.append([
+            {"text": f"✏️ {i+1}. {name}", "callback_data": f"svc:edit:{i}"},
+            {"text": "🗑 حذف", "callback_data": f"svc:confirmdel:{i}"},
+        ])
+    rows.append([{"text": "➕ إضافة خدمة", "callback_data": "svc:add"}])
+    rows.append([{"text": "↩️ القائمة الرئيسية", "callback_data": "home"}])
+    command_text(chat_id, f"إدارة الخدمات — العدد الحالي: {len(settings.get('services', []))}\nاختر خدمة لتعديلها أو حذفها:", {"inline_keyboard": rows})
+
+
+def show_projects(chat_id):
+    settings = get_settings()
+    rows = [[{"text": "🌟 تغيير صورة الواجهة الرئيسية", "callback_data": "hero:image"}],
+            [{"text": "➕ إضافة عمل جديد", "callback_data": "prj:add"}]]
+    for i, project in enumerate(settings.get("projects", [])[:16]):
+        name = (project.get("title") or f"عمل {i+1}")[:22]
+        rows.append([
+            {"text": f"✏️ {i+1}. {name}", "callback_data": f"prj:edit:{i}"},
+            {"text": "🖼 الصورة", "callback_data": f"prj:image:{i}"},
+            {"text": "🗑", "callback_data": f"prj:confirmdel:{i}"},
+        ])
+    rows.append([{"text": "↩️ القائمة الرئيسية", "callback_data": "home"}])
+    command_text(chat_id, f"إدارة معرض الأعمال والصور — {len(settings.get('projects', []))} مشروعاً.\nيمكنك إضافة عمل بصورة، تعديل بياناته، أو استبدال صورته:", {"inline_keyboard": rows})
+
+
+def show_requests(chat_id):
+    with db_session() as db:
+        rows = db.scalars(select(Inquiry).where(Inquiry.status == "new").order_by(desc(Inquiry.created_at)).limit(10)).all()
+        data = [(x.id, x.name, x.service) for x in rows]
+    if not data:
+        command_text(chat_id, "لا توجد طلبات جديدة حالياً.", {"inline_keyboard": [[{"text": "↩️ القائمة الرئيسية", "callback_data": "home"}]]})
+        return
+    keyboard = [[{"text": f"#{i} — {name[:18]} / {service[:18]}", "callback_data": f"req:view:{i}"}] for i, name, service in data]
+    keyboard.append([{"text": "↩️ القائمة الرئيسية", "callback_data": "home"}])
+    command_text(chat_id, "أحدث طلبات العملاء الجديدة — اختر طلباً لعرض تفاصيله:", {"inline_keyboard": keyboard})
+
+
+def split_fields(value, expected):
+    parts = [x.strip() for x in value.split("|", expected - 1)]
+    return parts if len(parts) == expected and all(parts) else None
+
+
+def download_telegram_photo(file_id):
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    ok, info, error = telegram_api_result("getFile", {"file_id": file_id})
+    if not ok or not info or not info.get("file_path"):
+        return None, None, error or "لم أتمكن من الوصول إلى الصورة."
+    file_path = info["file_path"]
+    if info.get("file_size", 0) > 2_000_000:
+        return None, None, "الصورة كبيرة جداً. أرسلها كصورة عادية داخل تيليجرام وليس كملف، أو اختر نسخة أصغر من 2 ميغابايت."
+    url = f"https://api.telegram.org/file/bot{token}/{file_path}"
+    try:
+        req = Request(url, headers={"User-Agent": "GHOST-Website-Bot/1.0"})
+        with urlopen(req, timeout=25) as response:
+            data = response.read(2_000_001)
+            content_type = response.headers.get("Content-Type", "")
+        if len(data) > 2_000_000:
+            return None, None, "حجم الصورة يتجاوز الحد المسموح (2 ميغابايت)."
+        if not content_type.startswith("image/"):
+            ext = file_path.lower().rsplit(".", 1)[-1]
+            content_type = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "webp": "image/webp"}.get(ext, "image/jpeg")
+        if content_type not in ("image/jpeg", "image/png", "image/webp"):
+            return None, None, "نوع الصورة غير مدعوم. أرسل JPG أو PNG أو WEBP."
+        return data, content_type, None
+    except (HTTPError, URLError, TimeoutError) as exc:
+        log.warning("Telegram photo download failed (%s)", type(exc).__name__)
+        return None, None, "تعذر تنزيل الصورة من تيليجرام. حاول إرسالها مرة أخرى."
+
+
+def store_uploaded_photo(message, user_id, chat_id, state):
+    photos = message.get("photo") or []
+    if not photos:
+        return False
+    file_id = photos[-1].get("file_id")
+    data, content_type, error = download_telegram_photo(file_id)
+    if error:
+        command_text(chat_id, error)
+        return True
+    action = state["action"]
+    payload = state.get("payload", {})
+    settings = get_settings()
+    new_key = f"ghost-{uuid.uuid4().hex}"
+    save_media_asset(new_key, content_type, data)
+    new_url = f"/media/{new_key}"
+
+    if action == "hero_photo":
+        old_url = settings.get("hero_image", "")
+        settings["hero_image"] = new_url
+        save_settings(settings)
+        remove_local_media(old_url)
+        clear_bot_state(user_id)
+        command_text(chat_id, "✅ تم تغيير صورة الواجهة الرئيسية وحفظها. ستظهر الصورة الجديدة عند تحديث الموقع.")
+        send_main_menu(chat_id)
+        return True
+
+    if action == "project_replace_photo":
+        idx = int(payload.get("index", -1))
+        projects = settings.get("projects", [])
+        if idx < 0 or idx >= len(projects):
+            delete_media_asset(new_key)
+            clear_bot_state(user_id)
+            command_text(chat_id, "لم أجد المشروع المطلوب. افتح قائمة الأعمال وحاول مجدداً.")
+            return True
+        old_url = projects[idx].get("image", "")
+        projects[idx]["image"] = new_url
+        settings["projects"] = projects
+        save_settings(settings)
+        remove_local_media(old_url)
+        clear_bot_state(user_id)
+        command_text(chat_id, f"✅ تم استبدال صورة المشروع: {projects[idx].get('title', '')}")
+        show_projects(chat_id)
+        return True
+
+    if action == "project_add_photo":
+        project = payload.get("project", {})
+        project["image"] = new_url
+        projects = settings.get("projects", [])
+        projects.append(project)
+        settings["projects"] = projects
+        save_settings(settings)
+        clear_bot_state(user_id)
+        command_text(chat_id, f"✅ تمت إضافة العمل إلى معرض الموقع: {project.get('title', '')}")
+        show_projects(chat_id)
+        return True
+
+    delete_media_asset(new_key)
+    command_text(chat_id, "لم تكن هناك عملية تنتظر صورة. افتح إدارة الصور وابدأ من جديد.")
+    return True
+
+
+def handle_pending_text(message, user_id, chat_id, text):
+    state = get_bot_state(user_id)
+    if not state:
+        return False
+    action, payload = state["action"], state.get("payload", {})
+    if action in ("hero_photo", "project_add_photo", "project_replace_photo"):
+        if text.lower() == "/skip" and action == "project_add_photo":
+            settings = get_settings()
+            project = payload.get("project", {})
+            project["image"] = ""
+            projects = settings.get("projects", [])
+            projects.append(project)
+            settings["projects"] = projects
+            save_settings(settings)
+            clear_bot_state(user_id)
+            command_text(chat_id, f"✅ تمت إضافة المشروع بدون صورة: {project.get('title', '')}")
+            show_projects(chat_id)
+        else:
+            command_text(chat_id, "أرسل الصورة كصورة عادية، وليس كملف. لإلغاء العملية أرسل /cancel.")
+        return True
+
+    if action == "edit_setting":
+        field = payload.get("field", "")
+        allowed = {v[0]: v[2] for v in SETTING_FIELDS.values()}
+        if field not in allowed:
+            clear_bot_state(user_id)
+            command_text(chat_id, "انتهت صلاحية العملية. افتح القائمة وحاول مجدداً.")
+            return True
+        settings = get_settings()
+        settings[field] = text[:allowed[field]]
+        save_settings(settings)
+        clear_bot_state(user_id)
+        command_text(chat_id, "✅ تم حفظ التعديل وظهر على الموقع.")
+        send_main_menu(chat_id)
+        return True
+
+    if action in ("service_add", "service_edit"):
+        parts = split_fields(text, 2)
+        if not parts:
+            command_text(chat_id, "الصيغة غير صحيحة. أرسلها هكذا:\nاسم الخدمة | وصف الخدمة")
+            return True
+        settings = get_settings()
+        services = settings.get("services", [])
+        item = {"title": parts[0][:90], "description": parts[1][:280]}
+        if action == "service_add":
+            services.append(item)
+        else:
+            idx = int(payload.get("index", -1))
+            if idx < 0 or idx >= len(services):
+                clear_bot_state(user_id)
+                command_text(chat_id, "لم أجد الخدمة المطلوبة.")
+                return True
+            services[idx].update(item)
+        for i, service in enumerate(services, 1):
+            service["number"] = f"{i:02d}"
+        settings["services"] = services
+        save_settings(settings)
+        clear_bot_state(user_id)
+        command_text(chat_id, "✅ تم حفظ الخدمة على الموقع.")
+        show_services(chat_id)
+        return True
+
+    if action == "project_add_details":
+        parts = split_fields(text, 3)
+        if not parts:
+            command_text(chat_id, "أرسل بيانات العمل بهذه الصيغة:\nاسم المشروع | التصنيف | وصف مختصر")
+            return True
+        project = {"title": parts[0][:100], "category": parts[1][:70], "description": parts[2][:260], "image": ""}
+        set_bot_state(user_id, chat_id, "project_add_photo", {"project": project})
+        command_text(chat_id, "تم حفظ بيانات العمل مؤقتاً. أرسل صورة المشروع الآن، أو أرسل /skip لإضافته دون صورة.")
+        return True
+
+    if action == "project_add_photo":
+        return True
+
+    if action == "project_edit":
+        parts = split_fields(text, 3)
+        if not parts:
+            command_text(chat_id, "أرسل البيانات هكذا:\nاسم المشروع | التصنيف | وصف مختصر")
+            return True
+        settings = get_settings()
+        projects = settings.get("projects", [])
+        idx = int(payload.get("index", -1))
+        if idx < 0 or idx >= len(projects):
+            clear_bot_state(user_id)
+            command_text(chat_id, "لم أجد المشروع المطلوب.")
+            return True
+        projects[idx].update({"title": parts[0][:100], "category": parts[1][:70], "description": parts[2][:260]})
+        settings["projects"] = projects
+        save_settings(settings)
+        clear_bot_state(user_id)
+        command_text(chat_id, "✅ تم تحديث بيانات المشروع.")
+        show_projects(chat_id)
+        return True
+    return False
 
 
 def bot_handle_message(message):
@@ -236,59 +597,53 @@ def bot_handle_message(message):
     from_user = message.get("from") or {}
     user_id = str(from_user.get("id", ""))
     text = (message.get("text") or "").strip()
-    if not chat_id or not text:
+    if not chat_id or not user_id or chat.get("type") != "private":
         return
 
-    if text.split()[0].split("@")[0].lower() == "/id":
-        command_text(chat_id, f"معرّف تيليجرام الخاص بك (Telegram ID): {user_id}\nأضفه في متغير TELEGRAM_ADMIN_IDS داخل إعدادات الاستضافة.")
+    if text.split(" ", 1)[0].split("@")[0].lower() == "/id":
+        command_text(chat_id, f"معرّف تيليجرام الخاص بك (Telegram ID): {user_id}\nأضف هذا الرقم في TELEGRAM_ADMIN_IDS داخل متغيرات الاستضافة، ثم أعد تشغيل التطبيق.")
+        return
+
+    if text.lower() == "/cancel":
+        clear_bot_state(user_id)
+        command_text(chat_id, "تم إلغاء العملية.")
+        send_main_menu(chat_id)
         return
 
     if user_id not in telegram_admin_ids():
-        command_text(chat_id, "هذا البوت مخصص لإدارة GHOST. حسابك غير مضاف كمسؤول. أرسل /id لمعرفة رقم Telegram ID الخاص بك.")
+        command_text(chat_id, "هذا البوت خاص بإدارة موقع GHOST. حسابك غير مصرح له. أرسل /id للحصول على رقم حسابك لإضافته كمسؤول.")
         return
 
+    state = get_bot_state(user_id)
+    if message.get("photo"):
+        if state:
+            store_uploaded_photo(message, user_id, chat_id, state)
+        else:
+            command_text(chat_id, "استقبلت الصورة، لكن لا توجد عملية رفع نشطة. افتح إدارة الأعمال والصور أولاً.")
+        return
+
+    if state and text and handle_pending_text(message, user_id, chat_id, text):
+        return
+
+    if not text:
+        return
     command, _, argument = text.partition(" ")
     command = command.split("@")[0].lower()
     argument = argument.strip()
-    settings = get_settings()
 
-    if command in ("/start", "/help"):
-        command_text(chat_id,
-            "مرحباً بك في لوحة تحكم GHOST عبر تيليجرام.\n\n"
-            "/stats — إحصائيات الطلبات\n"
-            "/requests — آخر الطلبات\n"
-            "/done رقم — إغلاق طلب\n"
-            "/title النص — تعديل عنوان الواجهة\n"
-            "/description النص — تعديل وصف الواجهة\n"
-            "/notice النص — نشر تنبيه بالموقع\n"
-            "/notice_off — إخفاء التنبيه\n"
-            "/addservice عنوان | وصف — إضافة خدمة\n"
-            "/delservice رقم — حذف خدمة\n"
-            "/addproject عنوان | تصنيف | وصف — إضافة مشروع\n"
-            "/delproject رقم — حذف مشروع\n"
-            "/site — بيانات الموقع والتواصل")
+    if command in ("/start", "/help", "/menu"):
+        send_main_menu(chat_id, greeting=(command == "/start"))
         return
-
     if command == "/stats":
         with db_session() as db:
             total = db.scalar(select(func.count()).select_from(Inquiry)) or 0
             new_count = db.scalar(select(func.count()).select_from(Inquiry).where(Inquiry.status == "new")) or 0
             done_count = db.scalar(select(func.count()).select_from(Inquiry).where(Inquiry.status == "done")) or 0
-        command_text(chat_id, f"إحصائيات GHOST\nإجمالي الطلبات: {total}\nالجديدة: {new_count}\nالمكتملة: {done_count}")
+        command_text(chat_id, f"إحصائيات GHOST\nإجمالي الطلبات: {total}\nالجديدة: {new_count}\nالمكتملة: {done_count}", {"inline_keyboard": [[{"text": "↩️ القائمة الرئيسية", "callback_data": "home"}]]})
         return
-
     if command == "/requests":
-        with db_session() as db:
-            rows = db.scalars(select(Inquiry).where(Inquiry.status == "new").order_by(desc(Inquiry.created_at)).limit(10)).all()
-        if not rows:
-            command_text(chat_id, "لا توجد طلبات جديدة حالياً.")
-        else:
-            lines = ["أحدث الطلبات الجديدة:"]
-            for row in rows:
-                lines.append(f"#{row.id} | {row.name} | {row.service}\nالتواصل: {row.contact}\n{row.details[:180]}")
-            command_text(chat_id, "\n\n".join(lines))
+        show_requests(chat_id)
         return
-
     if command == "/done":
         try:
             item_id = int(argument)
@@ -299,93 +654,138 @@ def bot_handle_message(message):
             item = db.get(Inquiry, item_id)
             if item:
                 item.status = "done"
-        command_text(chat_id, f"تم تحديث حالة الطلب #{item_id}." if item else "لم أجد هذا الطلب.")
+        command_text(chat_id, f"✅ تم تحديث حالة الطلب #{item_id}." if item else "لم أجد هذا الطلب.")
         return
-
-    if command == "/title" and argument:
-        settings["hero_title"] = argument[:120]
+    if command in ("/title", "/description", "/notice") and argument:
+        settings = get_settings()
+        field, limit = {"/title": ("hero_title", 120), "/description": ("hero_description", 600), "/notice": ("notice", 240)}[command]
+        settings[field] = argument[:limit]
         save_settings(settings)
-        command_text(chat_id, "تم تحديث العنوان الرئيسي للموقع.")
+        command_text(chat_id, "✅ تم تحديث الموقع.")
         return
-
-    if command == "/description" and argument:
-        settings["hero_description"] = argument[:600]
-        save_settings(settings)
-        command_text(chat_id, "تم تحديث وصف الواجهة الرئيسية.")
-        return
-
-    if command == "/notice" and argument:
-        settings["notice"] = argument[:240]
-        save_settings(settings)
-        command_text(chat_id, "تم نشر التنبيه أعلى الموقع.")
-        return
-
     if command == "/notice_off":
-        settings["notice"] = ""
-        save_settings(settings)
-        command_text(chat_id, "تم إخفاء التنبيه من الموقع.")
+        settings = get_settings(); settings["notice"] = ""; save_settings(settings)
+        command_text(chat_id, "✅ تم إخفاء التنبيه.")
         return
-
-    if command == "/addservice":
-        parts = [x.strip() for x in argument.split("|", 1)]
-        if len(parts) != 2 or not all(parts):
-            command_text(chat_id, "استخدم: /addservice عنوان الخدمة | وصف الخدمة")
-            return
-        services = settings.get("services", [])
-        services.append({"title": parts[0][:90], "description": parts[1][:280], "number": f"{len(services)+1:02d}"})
-        settings["services"] = services
-        save_settings(settings)
-        command_text(chat_id, "تمت إضافة الخدمة إلى الموقع.")
-        return
-
-    if command == "/delservice":
-        try:
-            idx = int(argument) - 1
-            services = settings.get("services", [])
-            if idx < 0 or idx >= len(services):
-                raise ValueError
-            removed = services.pop(idx)
-            for n, service in enumerate(services, 1):
-                service["number"] = f"{n:02d}"
-            settings["services"] = services
-            save_settings(settings)
-            command_text(chat_id, f"تم حذف الخدمة: {removed.get('title', '')}")
-        except ValueError:
-            command_text(chat_id, "استخدم رقم الخدمة كما يظهر في الموقع، مثال: /delservice 2")
-        return
-
-    if command == "/addproject":
-        parts = [x.strip() for x in argument.split("|", 2)]
-        if len(parts) != 3 or not all(parts):
-            command_text(chat_id, "استخدم: /addproject اسم المشروع | التصنيف | وصف مختصر")
-            return
-        projects = settings.get("projects", [])
-        projects.append({"title": parts[0][:100], "category": parts[1][:70], "description": parts[2][:260], "image": ""})
-        settings["projects"] = projects
-        save_settings(settings)
-        command_text(chat_id, "تمت إضافة المشروع إلى قسم أعمالنا.")
-        return
-
-    if command == "/delproject":
-        try:
-            idx = int(argument) - 1
-            projects = settings.get("projects", [])
-            if idx < 0 or idx >= len(projects):
-                raise ValueError
-            removed = projects.pop(idx)
-            settings["projects"] = projects
-            save_settings(settings)
-            command_text(chat_id, f"تم حذف المشروع: {removed.get('title', '')}")
-        except ValueError:
-            command_text(chat_id, "استخدم رقم المشروع كما يظهر في لوحة الإدارة، مثال: /delproject 1")
-        return
-
     if command == "/site":
+        settings = get_settings()
         site_url = os.getenv("SITE_URL", request.url_root.rstrip("/"))
         command_text(chat_id, f"موقع GHOST: {site_url}\nالبريد: {settings.get('email','')}\nتيليجرام: {settings.get('telegram','')}")
         return
+    command_text(chat_id, "استخدم أزرار لوحة التحكم أو أرسل /menu لفتحها. للإلغاء أثناء التعديل أرسل /cancel.")
 
-    command_text(chat_id, "الأمر غير معروف. أرسل /help لعرض قائمة الأوامر.")
+
+def bot_handle_callback(callback):
+    from_user = callback.get("from") or {}
+    user_id = str(from_user.get("id", ""))
+    message = callback.get("message") or {}
+    chat = message.get("chat") or {}
+    chat_id = chat.get("id")
+    data = callback.get("data", "")
+    callback_id = callback.get("id")
+    if callback_id:
+        tg_api("answerCallbackQuery", {"callback_query_id": callback_id})
+    if not user_id or not chat_id or chat.get("type") != "private":
+        return
+    if user_id not in telegram_admin_ids():
+        command_text(chat_id, "هذا الحساب غير مصرح له بإدارة الموقع.")
+        return
+
+    # A new button action cancels any unfinished text/photo prompt for this admin.
+    clear_bot_state(user_id)
+    if data == "home":
+        send_main_menu(chat_id); return
+    if data == "content":
+        command_text(chat_id, "اختر العنصر الذي تريد تعديله. سترسل النص الجديد في الرسالة التالية:", content_keyboard()); return
+    if data.startswith("content:"):
+        key = data.split(":", 1)[1]
+        if key not in SETTING_FIELDS:
+            return
+        field, label, limit = SETTING_FIELDS[key]
+        set_bot_state(user_id, chat_id, "edit_setting", {"field": field, "label": label})
+        command_text(chat_id, f"أرسل الآن {label} الجديد (حتى {limit} حرفاً).\nلإلغاء العملية أرسل /cancel.")
+        return
+    if data == "noticeoff":
+        settings = get_settings(); settings["notice"] = ""; save_settings(settings)
+        command_text(chat_id, "✅ تم إخفاء التنبيه من الموقع.", content_keyboard()); return
+    if data == "services":
+        show_services(chat_id); return
+    if data == "svc:add":
+        set_bot_state(user_id, chat_id, "service_add", {})
+        command_text(chat_id, "أرسل الخدمة الجديدة بهذه الصيغة:\nاسم الخدمة | وصف الخدمة\nللإلغاء أرسل /cancel."); return
+    if data.startswith("svc:edit:"):
+        idx = int(data.rsplit(":", 1)[1]); settings = get_settings(); services = settings.get("services", [])
+        if idx < 0 or idx >= len(services): command_text(chat_id, "هذه الخدمة لم تعد موجودة."); return
+        set_bot_state(user_id, chat_id, "service_edit", {"index": idx})
+        command_text(chat_id, f"أرسل الاسم والوصف الجديدين لخدمة: {services[idx].get('title','')}\nبالصيغة: الاسم | الوصف"); return
+    if data.startswith("svc:confirmdel:"):
+        idx = int(data.rsplit(":", 1)[1]); settings = get_settings(); services = settings.get("services", [])
+        if idx < 0 or idx >= len(services): command_text(chat_id, "هذه الخدمة لم تعد موجودة."); return
+        command_text(chat_id, f"هل تريد حذف الخدمة: {services[idx].get('title','')}؟", {"inline_keyboard": [[{"text": "نعم، احذف", "callback_data": f"svc:del:{idx}"}, {"text": "إلغاء", "callback_data": "services"}]]}); return
+    if data.startswith("svc:del:"):
+        idx = int(data.rsplit(":", 1)[1]); settings = get_settings(); services = settings.get("services", [])
+        if 0 <= idx < len(services):
+            removed = services.pop(idx)
+            for i, service in enumerate(services, 1): service["number"] = f"{i:02d}"
+            settings["services"] = services; save_settings(settings)
+            command_text(chat_id, f"✅ تم حذف الخدمة: {removed.get('title','')}")
+        show_services(chat_id); return
+    if data == "projects":
+        show_projects(chat_id); return
+    if data == "hero:image":
+        set_bot_state(user_id, chat_id, "hero_photo", {})
+        command_text(chat_id, "أرسل صورة الواجهة الرئيسية الجديدة كصورة عادية في المحادثة.\nالحد الأقصى 2 ميغابايت. للإلغاء أرسل /cancel."); return
+    if data == "prj:add":
+        set_bot_state(user_id, chat_id, "project_add_details", {})
+        command_text(chat_id, "لإضافة عمل جديد أرسل البيانات بهذه الصيغة:\nاسم المشروع | التصنيف | وصف مختصر\nثم سأطلب منك الصورة."); return
+    if data.startswith("prj:edit:"):
+        idx = int(data.rsplit(":", 1)[1]); settings = get_settings(); projects = settings.get("projects", [])
+        if idx < 0 or idx >= len(projects): command_text(chat_id, "هذا المشروع لم يعد موجوداً."); return
+        set_bot_state(user_id, chat_id, "project_edit", {"index": idx})
+        command_text(chat_id, f"أرسل بيانات المشروع الجديدة:\nاسم المشروع | التصنيف | وصف مختصر\nالمشروع الحالي: {projects[idx].get('title','')}"); return
+    if data.startswith("prj:image:"):
+        idx = int(data.rsplit(":", 1)[1]); settings = get_settings(); projects = settings.get("projects", [])
+        if idx < 0 or idx >= len(projects): command_text(chat_id, "هذا المشروع لم يعد موجوداً."); return
+        set_bot_state(user_id, chat_id, "project_replace_photo", {"index": idx})
+        command_text(chat_id, f"أرسل الصورة الجديدة للمشروع: {projects[idx].get('title','')}\nالحد الأقصى 2 ميغابايت."); return
+    if data.startswith("prj:confirmdel:"):
+        idx = int(data.rsplit(":", 1)[1]); settings = get_settings(); projects = settings.get("projects", [])
+        if idx < 0 or idx >= len(projects): command_text(chat_id, "هذا المشروع لم يعد موجوداً."); return
+        command_text(chat_id, f"هل تريد حذف العمل: {projects[idx].get('title','')}؟", {"inline_keyboard": [[{"text": "نعم، احذف", "callback_data": f"prj:del:{idx}"}, {"text": "إلغاء", "callback_data": "projects"}]]}); return
+    if data.startswith("prj:del:"):
+        idx = int(data.rsplit(":", 1)[1]); settings = get_settings(); projects = settings.get("projects", [])
+        if 0 <= idx < len(projects):
+            removed = projects.pop(idx); remove_local_media(removed.get("image", ""))
+            settings["projects"] = projects; save_settings(settings)
+            command_text(chat_id, f"✅ تم حذف العمل: {removed.get('title','')}")
+        show_projects(chat_id); return
+    if data == "requests":
+        show_requests(chat_id); return
+    if data.startswith("req:view:"):
+        item_id = int(data.rsplit(":", 1)[1])
+        with db_session() as db: item = db.get(Inquiry, item_id)
+        if not item: command_text(chat_id, "لم أجد الطلب."); return
+        details = (f"طلب GHOST رقم #{item.id}\nالاسم: {item.name}\nالتواصل: {item.contact}\nالخدمة: {item.service}\nالتفاصيل: {item.details or 'لا توجد تفاصيل'}\nالحالة: {'جديد' if item.status == 'new' else 'مكتمل'}")
+        keyboard = [[{"text": "✅ إغلاق الطلب", "callback_data": f"req:done:{item_id}"}], [{"text": "↩️ رجوع للطلبات", "callback_data": "requests"}]]
+        command_text(chat_id, details, {"inline_keyboard": keyboard}); return
+    if data.startswith("req:done:"):
+        item_id = int(data.rsplit(":", 1)[1])
+        with db_session() as db:
+            item = db.get(Inquiry, item_id)
+            if item: item.status = "done"
+        command_text(chat_id, f"✅ تم إغلاق الطلب #{item_id}." if item else "لم أجد الطلب.")
+        show_requests(chat_id); return
+    if data == "stats":
+        with db_session() as db:
+            total = db.scalar(select(func.count()).select_from(Inquiry)) or 0
+            new_count = db.scalar(select(func.count()).select_from(Inquiry).where(Inquiry.status == "new")) or 0
+            done_count = db.scalar(select(func.count()).select_from(Inquiry).where(Inquiry.status == "done")) or 0
+        command_text(chat_id, f"إحصائيات الموقع\nإجمالي الطلبات: {total}\nالطلبات الجديدة: {new_count}\nالطلبات المكتملة: {done_count}", {"inline_keyboard": [[{"text": "↩️ القائمة الرئيسية", "callback_data": "home"}]]}); return
+    if data == "site":
+        settings = get_settings(); site_url = os.getenv("SITE_URL", request.url_root.rstrip("/"))
+        command_text(chat_id, f"موقع GHOST: {site_url}\nالبريد: {settings.get('email','')}\nتيليجرام: {settings.get('telegram','')}", {"inline_keyboard": [[{"text": "↩️ القائمة الرئيسية", "callback_data": "home"}]]}); return
+
+    command_text(chat_id, "لم أتعرف على هذا الخيار. أرسل /menu لفتح القائمة من جديد.")
 
 
 @app.after_request
@@ -395,6 +795,40 @@ def security_headers(response):
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
     return response
+
+
+@app.get("/media/<string:asset_key>")
+def media_asset(asset_key):
+    with SessionLocal() as db:
+        asset = db.get(MediaAsset, asset_key)
+        if not asset:
+            abort(404)
+        data, content_type = asset.data, asset.content_type
+    return Response(data, mimetype=content_type, headers={"Cache-Control": "public, max-age=3600", "X-Content-Type-Options": "nosniff"})
+
+
+@app.post("/admin/telegram/setup")
+def admin_telegram_setup():
+    if not is_admin():
+        abort(403)
+    check_csrf()
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    secret = os.getenv("TELEGRAM_WEBHOOK_SECRET", "").strip()
+    site_url = os.getenv("SITE_URL", request.url_root.rstrip("/")).strip().rstrip("/")
+    if not token or not secret or not site_url.startswith("https://"):
+        flash("أكمل TELEGRAM_BOT_TOKEN و TELEGRAM_WEBHOOK_SECRET و SITE_URL (يجب أن يبدأ https://) في متغيرات الاستضافة أولاً.", "error")
+        return redirect(url_for("admin") + "#telegram")
+    ok, result, error = telegram_api_result("setWebhook", {
+        "url": site_url + "/telegram/webhook",
+        "secret_token": secret,
+        "allowed_updates": ["message", "callback_query"],
+        "drop_pending_updates": False,
+    })
+    if ok:
+        flash("تم تفعيل Webhook بنجاح. افتح البوت وأرسل /id لمعرفة رقم حسابك.", "success")
+    else:
+        flash("تعذر تفعيل Webhook: " + str(error or "خطأ غير معروف"), "error")
+    return redirect(url_for("admin") + "#telegram")
 
 
 @app.get("/")
@@ -452,12 +886,15 @@ def telegram_webhook():
     if not hmac.compare_digest(incoming, secret):
         abort(403)
     update = request.get_json(silent=True) or {}
-    message = update.get("message") or update.get("edited_message")
-    if message:
-        try:
-            bot_handle_message(message)
-        except Exception:
-            log.exception("Telegram update handling failed")
+    try:
+        if update.get("callback_query"):
+            bot_handle_callback(update["callback_query"])
+        else:
+            message = update.get("message") or update.get("edited_message")
+            if message:
+                bot_handle_message(message)
+    except Exception:
+        log.exception("Telegram update handling failed")
     return jsonify({"ok": True})
 
 
@@ -538,7 +975,7 @@ def admin_save():
         description = clean_text(p_descriptions[idx] if idx < len(p_descriptions) else "", 260)
         image_url = clean_text(p_images[idx] if idx < len(p_images) else "", 500)
         if title and category and description:
-            if image_url and not valid_http_url(image_url):
+            if image_url and not valid_http_url(image_url) and not image_url.startswith("/media/"):
                 image_url = ""
             projects.append({"title": title, "category": category, "description": description, "image": image_url})
     settings["projects"] = projects
