@@ -1,0 +1,23 @@
+ABDULRAHMAN DIGITAL - LOCAL PRE-DEPLOY CHECKS
+Date: 2027-01-01
+
+PASS
+- Python source syntax compilation.
+- JavaScript syntax checks for site.js and admin.js.
+- Jinja syntax compilation and template rendering for all four templates.
+- Arabic and English page direction / core labels.
+- Customer Telegram conversation flow: language selection, menu, quote collection, request persistence and admin notification (Telegram transport mocked).
+- Customer request tracking with matching contact verification.
+- Admin-only bot actions and dynamic price update (Telegram transport mocked).
+- Legacy SQLite compatibility check: old settings, services, inquiry records and media rows remain readable; new customer state table is added.
+
+NOT RUN
+- Live Flask HTTP server test: Flask is not installed in the isolated build container and package installation could not reach the package index. Flask is listed in requirements.txt for the hosting build.
+- Live Telegram API / webhook test: requires the rotated bot token, webhook secret, bot username and deployed HTTPS SITE_URL.
+- Reverhost deployment / DNS / production database verification: not performed.
+
+IMPORTANT BEFORE PUBLIC LAUNCH
+- Preserve the current production DATABASE_URL so old requests remain available.
+- Set real service amounts and currency in the admin panel; no numeric prices were invented.
+- Set TELEGRAM_BOT_USERNAME to the actual bot username (not the personal support account @abdr_n_1).
+- Rotate previously exposed bot/admin secrets before deploying.
